@@ -1,0 +1,62 @@
+# AgentSpace backend + PostgreSQL. Values come from .env (see .env.example).
+name: agent-space
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agentspace
+      POSTGRES_USER: agentspace
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentspace -d agentspace"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://agentspace:${POSTGRES_PASSWORD}@db:5432/agentspace
+      AGENT_SPACE_TOKEN: ${AGENT_SPACE_TOKEN:?set AGENT_SPACE_TOKEN in .env}
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8790}:8000"   # this host only; put a reverse proxy in front for other hosts
+    networks:
+      default:
+        aliases:
+          - agentspace-backend   # nginx uses this name: "backend" also exists on Caddy's network
+
+  # Named "agentspace", not "frontend": compose makes the service name a DNS name on every network the
+  # container joins, and on Caddy's network "frontend" is the english-tutor site.
+  agentspace:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on: [backend]
+    volumes:
+      - ../frontend/public:/usr/share/nginx/html:ro
+      - ../frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8791}:80"   # dashboard, this host only
+    networks:
+      default:
+      # Joins the network of the Caddy that already serves this host (english-tutor project), so Caddy
+      # can publish it as https://agent-status.palettex.ca. Caddy reaches it by the service name "agentspace".
+      caddy:
+
+volumes:
+  db-data:
+
+networks:
+  caddy:
+    name: english-tutor_default
+    external: true

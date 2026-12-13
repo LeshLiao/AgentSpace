@@ -17,7 +17,6 @@ When a device stops reporting it is marked offline, and its programs are shown a
 | --- | --- |
 | `backend/` | FastAPI + PostgreSQL 16. Receives the MiniBot reports and serves the API. Also holds `docker-compose.yml`, which starts everything. |
 | `frontend/` | The dashboard: one static page (`public/index.html`) served by nginx. No build step. |
-| `ideas.txt` | The original notes for the project. |
 
 ## Run
 

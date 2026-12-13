@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentSpace dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2330; --muted:#5d6778; --line:#d9dee7;
+          --working:#1a7f4b; --idle:#6b7280; --error:#c62828; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#9aa5b6; --line:#2f3745;
+            --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); line-height:1.5;
+         font-family:-apple-system,"Segoe UI","Noto Sans TC",sans-serif; }
+  main { max-width:1200px; margin:0 auto; padding:24px 20px 60px; }
+  header { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; }
+  h1 { font-size:1.5rem; margin:0; }
+  .muted { color:var(--muted); font-size:.88rem; }
+  .controls { margin-left:auto; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  button { font:inherit; font-size:.85rem; padding:4px 12px; border:1px solid var(--line); border-radius:999px;
+           background:var(--card); color:var(--text); cursor:pointer; }
+  button[aria-pressed="true"] { border-color:var(--text); font-weight:600; }
+  .banner { margin-top:14px; padding:10px 14px; border-radius:8px; border:1px solid var(--error); color:var(--error); }
+  .host { margin-top:26px; }
+  .host-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding-bottom:8px; border-bottom:2px solid var(--line); }
+  .host-head h2 { font-size:1.15rem; margin:0; }
+  .label { font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--muted);
+           border:1px solid var(--line); border-radius:4px; padding:1px 6px; }
+  .pill { font-size:.78rem; font-weight:600; padding:1px 10px; border-radius:999px; border:1px solid currentColor; }
+  .counts { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0; }
+  .count { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 16px; min-width:110px; }
+  .count b { display:block; font-size:1.5rem; line-height:1.2; }
+  .count span { font-size:.8rem; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:14px; align-items:start; }
+  .dept { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .dept h3 { margin:0; padding:8px 14px; font-size:.95rem; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
+  .agent { display:grid; grid-template-columns:14px 1fr auto; gap:2px 10px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line); }
+  .agent:last-child { border-bottom:none; }
+  .dot { width:10px; height:10px; border-radius:50%; background:currentColor; }
+  .name { font-weight:600; overflow-wrap:anywhere; }
+  .state { grid-column:2 / 4; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
+  .status { font-size:.8rem; font-weight:600; }
+  .working { color:var(--working); } .idle { color:var(--idle); } .error { color:var(--error); } .unknown { color:var(--muted); }
+  .empty { color:var(--muted); padding:30px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AgentSpace</h1>
+    <span class="muted" id="updated">loading…</span>
+    <div class="controls" id="controls"></div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div id="hosts"></div>
+</main>
+<script>
+const REFRESH_SECONDS = 5;
+const STATUSES = ["working", "idle", "error"];
+const LABELS = { working: "Running", idle: "Stopped", error: "Error", unknown: "Unknown" };
+const filters = { kind: "all", status: "all" };
+
+// el("div", {class: "x"}, child, "text") - text always goes through textContent, never innerHTML.
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+function ago(iso) {
+  const seconds = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (seconds < 90) return `${Math.round(seconds)}s ago`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 172800) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} days ago`;
+}
+
+function percent(value) { return value == null ? "–" : `${Math.round(value)}%`; }
+
+function renderControls() {
+  const box = document.getElementById("controls");
+  const group = (key, options) => options.map(([value, label]) => {
+    const button = el("button", { "aria-pressed": String(filters[key] === value) }, label);
+    button.onclick = () => { filters[key] = value; renderControls(); render(); };
+    return button;
+  });
+  box.replaceChildren(
+    ...group("kind", [["all", "All"], ["docker", "Docker"], ["process", "Programs"]]),
+    el("span", { class: "muted" }, "|"),
+    ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])]));
+}
+
+let tree = [];
+
+function render() {
+  const hosts = document.getElementById("hosts");
+  if (!tree.length) {
+    hosts.replaceChildren(el("p", { class: "empty" }, "No host has reported yet. Is MiniBot running?"));
+    return;
+  }
+  hosts.replaceChildren(...tree.map(host => {
+    // An offline device cannot tell us what its programs are doing now, so their status is unknown.
+    const statusOf = agent => host.online ? agent.status : "unknown";
+    const ofKind = host.departments.flatMap(d => d.agents)
+      .filter(a => filters.kind === "all" || a.kind === filters.kind);
+    const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status =>
+      el("div", { class: "count" },
+        el("b", { class: status }, String(ofKind.filter(a => statusOf(a) === status).length)),
+        el("span", {}, LABELS[status]))));
+
+    const departments = host.departments.map(dept => {
+      const agents = dept.agents.filter(a =>
+        (filters.kind === "all" || a.kind === filters.kind) &&
+        (filters.status === "all" || statusOf(a) === filters.status));
+      if (!agents.length) return null;
+      return el("section", { class: "dept" },
+        el("h3", {}, dept.name || "(none)", el("span", { class: "muted" }, String(agents.length))),
+        ...agents.map(agent => el("div", { class: "agent", title: agent.detail.image || agent.detail.command || "" },
+          el("span", { class: `dot ${statusOf(agent)}` }),
+          el("span", { class: "name" }, agent.name),
+          el("span", { class: `status ${statusOf(agent)}` }, LABELS[statusOf(agent)] || statusOf(agent)),
+          el("span", { class: "state" },
+            [agent.state, agent.detail.ports].filter(Boolean).join("  ·  ")))));
+    }).filter(Boolean);
+
+    return el("section", { class: "host" },
+      el("div", { class: "host-head" },
+        el("span", { class: "label" }, "Device"),
+        el("h2", {}, host.name),
+        ...(host.info.hostname && host.info.hostname !== host.name
+            ? [el("span", { class: "muted" }, `hostname ${host.info.hostname}`)] : []),
+        el("span", { class: `pill ${host.online ? "working" : "error"}` }, host.online ? "online" : "offline"),
+        el("span", { class: "muted" },
+          `MiniBot ${host.info.bot_version || "?"}  ·  CPU ${percent(host.cpu_percent)}  ·  memory ${percent(host.mem_percent)}  ·  last report ${ago(host.last_seen_at)}` +
+          (host.online ? "" : "  ·  program statuses are unknown since then"))),
+      counts,
+      departments.length ? el("div", { class: "grid" }, ...departments)
+                         : el("p", { class: "empty" }, "Nothing matches the current filter."));
+  }));
+}
+
+async function refresh() {
+  const banner = document.getElementById("banner");
+  try {
+    const response = await fetch("/api/v1/tree", { cache: "no-store" });
+    if (response.status === 401) { location.href = "/login"; return; }   // session ended
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    tree = await response.json();
+    banner.hidden = true;
+    document.getElementById("updated").textContent =
+      `${tree.length} device${tree.length === 1 ? "" : "s"} · updated ${new Date().toLocaleTimeString()} · refreshes every ${REFRESH_SECONDS}s`;
+    render();
+  } catch (error) {
+    banner.textContent = `Cannot reach the backend (${error.message}). Showing the last data received.`;
+    banner.hidden = false;
+  }
+}
+
+renderControls();
+refresh();
+setInterval(refresh, REFRESH_SECONDS * 1000);
+</script>
+</body>
+</html>
