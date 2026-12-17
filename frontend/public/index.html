@@ -6,7 +6,7 @@
 <title>AgentSpace dashboard</title>
 <style>
   :root { color-scheme:dark; --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#9aa5b6; --line:#2f3745;
-          --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; }
+          --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; --stopped:#f0a04b; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); line-height:1.5;
          font-family:-apple-system,"Segoe UI","Noto Sans TC",sans-serif; }
@@ -38,8 +38,10 @@
   .name { font-weight:600; overflow-wrap:anywhere; }
   .state { grid-column:2 / 4; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
   .status { font-size:.8rem; font-weight:600; }
-  .working { color:var(--working); } .idle { color:var(--idle); } .error { color:var(--error); } .unknown { color:var(--muted); }
+  .working { color:var(--working); } .idle { color:var(--idle); } .error { color:var(--error); } .unknown { color:var(--muted); } .stopped { color:var(--stopped); }
   .empty { color:var(--muted); padding:30px 0; }
+  /* An offline device shows stale data: every number and text in it turns gray. */
+  .host.offline, .host.offline * { color:var(--muted); }
 </style>
 </head>
 <body>
@@ -102,10 +104,15 @@ function render() {
     const statusOf = agent => host.online ? agent.status : "unknown";
     const ofKind = host.departments.flatMap(d => d.agents)
       .filter(a => filters.kind === "all" || a.kind === filters.kind);
-    const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status =>
-      el("div", { class: "count" },
-        el("b", { class: status }, String(ofKind.filter(a => statusOf(a) === status).length)),
-        el("span", {}, LABELS[status]))));
+    const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status => {
+      const count = ofKind.filter(a => statusOf(a) === status).length;
+      // The Error and Stopped counts are colored (red, orange) only above 0; at 0 they are gray.
+      const color = status === "idle" ? (count ? "stopped" : "idle")
+                  : status === "error" && !count ? "unknown" : status;
+      return el("div", { class: "count" },
+        el("b", { class: color }, String(count)),
+        el("span", {}, LABELS[status]));
+    }));
 
     const departments = host.departments.map(dept => {
       const agents = dept.agents.filter(a =>
@@ -122,7 +129,7 @@ function render() {
             [agent.state, agent.detail.ports].filter(Boolean).join("  ·  ")))));
     }).filter(Boolean);
 
-    return el("section", { class: "host" },
+    return el("section", { class: host.online ? "host" : "host offline" },
       el("div", { class: "host-head" },
         el("span", { class: "label" }, "Device"),
         el("h2", {}, host.name),
