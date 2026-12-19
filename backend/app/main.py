@@ -53,7 +53,8 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="AgentSpace backend", version="0.1.0", lifespan=lifespan)
+VERSION = "0.3.1"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
+app = FastAPI(title="AgentSpace backend", version=VERSION, lifespan=lifespan)
 
 
 def require_token(authorization: str = Header(default="")) -> None:
@@ -146,8 +147,9 @@ def auth_check(request: Request) -> Response:
 
 
 class AgentIn(BaseModel):
-    kind: str = Field(pattern="^(docker|process)$")
-    name: str = Field(min_length=1, max_length=200)
+    kind: str = Field(pattern="^(docker|process|claude)$")
+    key: str = Field(default="", max_length=200)   # identity; empty = the name is the identity
+    name: str = Field(min_length=1, max_length=200)  # display name; with a key it may change
     department: str = Field(default="", max_length=200)
     status: str = Field(pattern="^(working|idle|error)$")
     state: str = Field(default="", max_length=500)
@@ -172,6 +174,11 @@ def health() -> dict:
     return {"ok": True}
 
 
+@app.get("/api/v1/version")
+def version() -> dict:
+    return {"version": VERSION}
+
+
 @app.post("/api/v1/report", dependencies=[Depends(require_token)])
 def report(body: ReportIn) -> dict:
     """Store one snapshot. Agents the host no longer reports are deleted."""
@@ -192,24 +199,29 @@ def report(body: ReportIn) -> dict:
              body.report_interval),
         ).fetchone()["id"]
 
-        known = {(r["kind"], r["name"]): r for r in conn.execute(
-            "SELECT id, kind, name, status FROM agents WHERE host_id = %s FOR UPDATE", (host_id,))}
+        known = {(r["kind"], r["agent_key"]): r for r in conn.execute(
+            "SELECT id, kind, agent_key, status FROM agents WHERE host_id = %s FOR UPDATE", (host_id,))}
 
+        seen = set()
         for a in body.agents:
-            old = known.pop((a.kind, a.name), None)
+            identity = (a.kind, a.key or a.name)
+            if identity in seen:    # sent twice in one report: the first one counts
+                continue
+            seen.add(identity)
+            old = known.pop(identity, None)
             if old is None:
                 agent_id = conn.execute(
-                    """INSERT INTO agents (host_id, kind, name, department, status, state, detail)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                    (host_id, a.kind, a.name, a.department, a.status, a.state, Jsonb(a.detail)),
+                    """INSERT INTO agents (host_id, kind, agent_key, name, department, status, state, detail)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (host_id, a.kind, identity[1], a.name, a.department, a.status, a.state, Jsonb(a.detail)),
                 ).fetchone()["id"]
             else:
                 agent_id = old["id"]
                 conn.execute(
-                    """UPDATE agents SET department = %s, status = %s, state = %s, detail = %s, last_seen_at = now(),
+                    """UPDATE agents SET name = %s, department = %s, status = %s, state = %s, detail = %s, last_seen_at = now(),
                            status_changed_at = CASE WHEN status = %s THEN status_changed_at ELSE now() END
                        WHERE id = %s""",
-                    (a.department, a.status, a.state, Jsonb(a.detail), a.status, agent_id),
+                    (a.name, a.department, a.status, a.state, Jsonb(a.detail), a.status, agent_id),
                 )
             if old is None or old["status"] != a.status:
                 changed += 1

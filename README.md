@@ -2,12 +2,13 @@
 
 A dashboard that shows what is running on each of your servers.
 
-Every server runs a MiniBot (a separate project, `../miniBot`). Each MiniBot reports the Docker containers
-and background programs of its server to the AgentSpace backend, and the dashboard shows them grouped as:
+Every server runs a MiniBot (a separate project, `../miniBot`). Each MiniBot reports the Docker containers,
+background programs and Claude Code sessions of its server to the AgentSpace backend, and the dashboard shows them grouped as:
 
 - **Device**: one server.
 - **Department**: programs that belong together, such as the containers of one project.
-- **Program**: one Docker container or background program, shown as Running, Stopped or Error.
+- **Program**: one Docker container or background program, shown as Running, Stopped or Error; or one Claude Code
+  session, shown with its model as Running (busy), Idle (waiting for the user) or Error.
 
 When a device stops reporting it is marked offline, and its programs are shown as Unknown.
 

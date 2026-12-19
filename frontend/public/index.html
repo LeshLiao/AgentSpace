@@ -6,7 +6,7 @@
 <title>AgentSpace dashboard</title>
 <style>
   :root { color-scheme:dark; --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#9aa5b6; --line:#2f3745;
-          --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; --stopped:#f0a04b; }
+          --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; --stopped:#f0a04b; --waiting:#d97757; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); line-height:1.5;
          font-family:-apple-system,"Segoe UI","Noto Sans TC",sans-serif; }
@@ -36,10 +36,12 @@
   .agent:last-child { border-bottom:none; }
   .dot { width:10px; height:10px; border-radius:50%; background:currentColor; }
   .name { font-weight:600; overflow-wrap:anywhere; }
+  .model { font-weight:400; font-size:.75rem; color:var(--muted); }
   .state { grid-column:2 / 4; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
   .status { font-size:.8rem; font-weight:600; }
-  .working { color:var(--working); } .idle { color:var(--idle); } .error { color:var(--error); } .unknown { color:var(--muted); } .stopped { color:var(--stopped); }
+  .working { color:var(--working); } .idle { color:var(--idle); } .waiting { color:var(--waiting); } .error { color:var(--error); } .unknown { color:var(--muted); } .stopped { color:var(--stopped); }
   .empty { color:var(--muted); padding:30px 0; }
+  footer { margin-top:40px; text-align:right; font-size:.65rem; color:var(--muted); opacity:.7; }
   /* An offline device shows stale data: every number and text in it turns gray. */
   .host.offline, .host.offline * { color:var(--muted); }
 </style>
@@ -53,11 +55,14 @@
   </header>
   <div id="banner" class="banner" hidden></div>
   <div id="hosts"></div>
+  <footer id="version"></footer>
 </main>
 <script>
 const REFRESH_SECONDS = 5;
-const STATUSES = ["working", "idle", "error"];
-const LABELS = { working: "Running", idle: "Stopped", error: "Error", unknown: "Unknown" };
+// "waiting" is not sent by MiniBot: it is how an idle Claude session is shown. A stopped program needs a
+// look; a Claude session that waits for its user does not.
+const STATUSES = ["working", "waiting", "idle", "error"];
+const LABELS = { working: "Running", waiting: "Idle", idle: "Stopped", error: "Error", unknown: "Unknown" };
 const filters = { kind: "all", status: "all" };
 
 // el("div", {class: "x"}, child, "text") - text always goes through textContent, never innerHTML.
@@ -86,7 +91,7 @@ function renderControls() {
     return button;
   });
   box.replaceChildren(
-    ...group("kind", [["all", "All"], ["docker", "Docker"], ["process", "Programs"]]),
+    ...group("kind", [["all", "All"], ["docker", "Docker"], ["process", "Programs"], ["claude", "Claude"]]),
     el("span", { class: "muted" }, "|"),
     ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])]));
 }
@@ -101,13 +106,15 @@ function render() {
   }
   hosts.replaceChildren(...tree.map(host => {
     // An offline device cannot tell us what its programs are doing now, so their status is unknown.
-    const statusOf = agent => host.online ? agent.status : "unknown";
+    const statusOf = agent => !host.online ? "unknown"
+      : agent.kind === "claude" && agent.status === "idle" ? "waiting" : agent.status;
     const ofKind = host.departments.flatMap(d => d.agents)
       .filter(a => filters.kind === "all" || a.kind === filters.kind);
     const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status => {
       const count = ofKind.filter(a => statusOf(a) === status).length;
-      // The Error and Stopped counts are colored (red, orange) only above 0; at 0 they are gray.
+      // The Error, Stopped and Idle counts are colored (red, orange, Claude orange) only above 0; at 0 they are gray.
       const color = status === "idle" ? (count ? "stopped" : "idle")
+                  : status === "waiting" ? (count ? "waiting" : "unknown")
                   : status === "error" && !count ? "unknown" : status;
       return el("div", { class: "count" },
         el("b", { class: color }, String(count)),
@@ -121,12 +128,13 @@ function render() {
       if (!agents.length) return null;
       return el("section", { class: "dept" },
         el("h3", {}, dept.name || "(none)", el("span", { class: "muted" }, String(agents.length))),
-        ...agents.map(agent => el("div", { class: "agent", title: agent.detail.image || agent.detail.command || "" },
+        ...agents.map(agent => el("div", { class: "agent", title: agent.detail.image || agent.detail.command || agent.detail.cwd || "" },
           el("span", { class: `dot ${statusOf(agent)}` }),
-          el("span", { class: "name" }, agent.name),
+          el("span", { class: "name" }, agent.name,
+            ...(agent.detail.model ? [el("span", { class: "model" }, ` (${agent.detail.model})`)] : [])),
           el("span", { class: `status ${statusOf(agent)}` }, LABELS[statusOf(agent)] || statusOf(agent)),
           el("span", { class: "state" },
-            [agent.state, agent.detail.ports].filter(Boolean).join("  ·  ")))));
+            [agent.detail.title, agent.state, agent.detail.ports].filter(Boolean).join("  ·  ")))));
     }).filter(Boolean);
 
     return el("section", { class: host.online ? "host" : "host offline" },
@@ -161,6 +169,11 @@ async function refresh() {
     banner.hidden = false;
   }
 }
+
+// The version of AgentSpace comes from the backend (VERSION in backend/app/main.py), the only place it is written.
+fetch("/api/v1/version").then(r => r.ok ? r.json() : null)
+  .then(data => { if (data) document.getElementById("version").textContent = `AgentSpace ${data.version}`; })
+  .catch(() => {});
 
 renderControls();
 refresh();

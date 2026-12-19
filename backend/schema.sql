@@ -22,17 +22,25 @@ ALTER TABLE hosts DROP CONSTRAINT IF EXISTS hosts_name_key;
 CREATE TABLE IF NOT EXISTS agents (
     id                SERIAL PRIMARY KEY,
     host_id           INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL,                 -- 'docker' | 'process'
-    name              TEXT NOT NULL,                 -- container name / service or script name
+    kind              TEXT NOT NULL,                 -- 'docker' | 'process' | 'claude'
+    agent_key         TEXT,                          -- identity inside one host and kind; the name when MiniBot sends no key
+    name              TEXT NOT NULL,                 -- display name: container name / service or script name / session name
     department        TEXT NOT NULL DEFAULT '',      -- docker compose project / project folder
     status            TEXT NOT NULL,                 -- working | idle | error
     state             TEXT NOT NULL DEFAULT '',      -- raw text, e.g. "Up 5 days", "Exited (0) 2 hours ago"
-    detail            JSONB NOT NULL DEFAULT '{}',   -- image, ports, pid, command, ...
+    detail            JSONB NOT NULL DEFAULT '{}',   -- image, ports, pid, command, model, ...
     first_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (host_id, kind, name)
+    status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Upgrade of databases created before agent_key existed (agents used to be identified by name).
+-- A Claude session is identified by its session id, so renaming it keeps the same row and its events.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS agent_key TEXT;
+UPDATE agents SET agent_key = name WHERE agent_key IS NULL;
+ALTER TABLE agents ALTER COLUMN agent_key SET NOT NULL;
+ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_host_id_kind_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS agents_host_kind_key ON agents (host_id, kind, agent_key);
 
 -- One row each time an agent's status changes (history for the future front end).
 CREATE TABLE IF NOT EXISTS agent_events (
