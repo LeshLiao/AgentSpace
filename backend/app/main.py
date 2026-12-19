@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-VERSION = "0.5.7"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
+VERSION = "0.5.8"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
 app = FastAPI(title="AgentSpace backend", version=VERSION, lifespan=lifespan)
 
 
