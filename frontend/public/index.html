@@ -112,6 +112,35 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Brings the page in `target` up to date with the freshly built `source`, changing only what differs.
+// The page is built again every few seconds; replacing it whole makes phones (Safari above all) redraw
+// everything, icons included, and the page flashes. Nodes that did not change are left alone.
+// Handlers are copied over too, so they must find their elements through the event, not through the
+// closure: the nodes they were built with are thrown away.
+const HANDLERS = ["onclick", "onchange", "onpointermove", "onpointerleave"];
+function morph(target, source) {
+  if (target.nodeType !== Node.ELEMENT_NODE) {
+    if (target.nodeValue !== source.nodeValue) target.nodeValue = source.nodeValue;
+    return;
+  }
+  for (const { name } of [...target.attributes])
+    if (!source.hasAttribute(name)) target.removeAttribute(name);
+  for (const { name, value } of [...source.attributes])
+    if (target.getAttribute(name) !== value) target.setAttribute(name, value);
+  for (const handler of HANDLERS) if (target[handler] !== source[handler]) target[handler] = source[handler];
+  morphChildren(target, [...source.childNodes]);
+  if (target.tagName === "SELECT" && target.value !== source.value) target.value = source.value;
+}
+function morphChildren(target, children) {
+  children.forEach((child, i) => {
+    const old = target.childNodes[i];
+    if (old && old.nodeType === child.nodeType && old.nodeName === child.nodeName) morph(old, child);
+    else if (old) target.replaceChild(child, old);
+    else target.append(child);
+  });
+  while (target.childNodes.length > children.length) target.lastChild.remove();
+}
+
 function ago(iso) {
   const seconds = Math.max(0, (Date.now() - new Date(iso)) / 1000);
   if (seconds < 90) return `${Math.round(seconds)}s ago`;
@@ -141,11 +170,11 @@ function renderControls() {
     button.onclick = () => { filters[key] = value; renderControls(); render(); };
     return button;
   });
-  box.replaceChildren(
+  morphChildren(box, [
     ...group("kind", [["all", "All"], ["docker", "Docker"], ["python", "Python"], ["claude", "Claude"],
                        ...(others ? [["programs", "Programs"]] : [])]),
     el("span", { class: "muted" }, "|"),
-    ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])]));
+    ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])])]);
 }
 
 const svg = (tag, attrs = {}, ...children) => {
@@ -188,7 +217,8 @@ function trend(host, points) {
     cross, tip);
 
   // Hover: a hairline snaps to the nearest report and one tooltip lists both values.
-  const show = t => {
+  const show = (box, t) => {
+    const cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
     const nearest = points.reduce((best, p) => !best || Math.abs(p[0] - t) < Math.abs(best[0] - t) ? p : best, null);
     if (!nearest || Math.abs(nearest[0] - t) > gap) { cross.hidden = tip.hidden = true; return; }
     const left = x(nearest[0]) / W * 100;
@@ -202,12 +232,15 @@ function trend(host, points) {
     cross.hidden = tip.hidden = false;
   };
   plot.onpointermove = event => {
-    const box = plot.getBoundingClientRect();
+    const box = event.currentTarget.getBoundingClientRect();
     hover = { host: host.id, t: start + (event.clientX - box.left) / box.width * HOUR };
-    show(hover.t);
+    show(event.currentTarget, hover.t);
   };
-  plot.onpointerleave = () => { hover = null; cross.hidden = tip.hidden = true; };
-  if (hover && hover.host === host.id) show(hover.t);   // the page is drawn again every few seconds: keep the readout
+  plot.onpointerleave = event => {
+    hover = null;
+    for (const node of event.currentTarget.querySelectorAll(".cross, .tip")) node.hidden = true;
+  };
+  if (hover && hover.host === host.id) show(plot, hover.t);   // the page is drawn again every few seconds: keep the readout
 
   return el("div", { class: "trend" },
     el("div", { class: "trend-head" },
@@ -231,7 +264,8 @@ function intervalPicker(host) {
   const select = el("select", { "aria-label": `Report interval of ${host.name}`, ...(supported ? {} : { disabled: "" }) },
     ...[...new Set([...INTERVALS, chosen])].sort((a, b) => a - b).map(s => el("option", { value: String(s) }, `${s} s`)));
   select.value = String(chosen);
-  select.onchange = async () => {
+  select.onchange = async event => {
+    const select = event.currentTarget;
     const seconds = Number(select.value);
     select.blur();
     try {
@@ -254,10 +288,10 @@ function intervalPicker(host) {
 function render() {
   const hosts = document.getElementById("hosts");
   if (!tree.length) {
-    hosts.replaceChildren(el("p", { class: "empty" }, "No host has reported yet. Is MiniBot running?"));
+    morphChildren(hosts, [el("p", { class: "empty" }, "No host has reported yet. Is MiniBot running?")]);
     return;
   }
-  hosts.replaceChildren(...tree.map(host => {
+  morphChildren(hosts, tree.map(host => {
     // An offline device cannot tell us what its programs are doing now, so their status is unknown.
     const statusOf = agent => !host.online ? "unknown"
       : agent.kind === "claude" && agent.status === "idle" ? "waiting" : agent.status;
