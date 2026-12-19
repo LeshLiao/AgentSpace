@@ -12,6 +12,15 @@ background programs and Claude Code sessions of its server to the AgentSpace bac
 
 When a device stops reporting it is marked offline, and its programs are shown as Unknown.
 
+Each device also has:
+
+- a **report interval** you choose on the dashboard (5, 10, 15, 20 or 60 seconds). MiniBot learns it from the
+  answer to its next report, so the change takes effect within one interval. Needs MiniBot 0.4.0 or newer.
+- a **chart of CPU and memory over the last hour**: 60 points, one per minute, each the average of the reports
+  of that minute, with the newest values written above it. The backend keeps one row per report and deletes
+  rows older than an hour; nothing older is kept. A dashed line marks the CPU the server can use all day
+  (AWS Lightsail: the top of the sustainable zone) when MiniBot has `CPU_SUSTAINABLE_PERCENT` set.
+
 ## Folders
 
 | Folder | Contents |

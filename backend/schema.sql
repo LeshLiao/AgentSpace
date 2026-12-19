@@ -54,3 +54,20 @@ CREATE TABLE IF NOT EXISTS agent_events (
 DELETE FROM agents WHERE status = 'missing';
 
 CREATE INDEX IF NOT EXISTS agent_events_agent_at ON agent_events (agent_id, at DESC);
+
+-- Report interval chosen on the dashboard for this device. NULL = never chosen: MiniBot keeps its own setting.
+-- MiniBot gets it in the answer to its next report (the backend cannot reach a MiniBot by itself).
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS desired_interval INTEGER;
+
+-- CPU and memory of the last hour, one row per report, for the trend chart of each device.
+-- Rows older than one hour are deleted at every report, so the number of rows follows the report
+-- interval: 180 per device at 20 seconds, 60 at 60 seconds, 720 at 5 seconds.
+CREATE TABLE IF NOT EXISTS host_metrics (
+    host_id     INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    cpu_percent REAL,
+    mem_percent REAL,
+    load1       REAL,
+    PRIMARY KEY (host_id, at)
+);
+CREATE INDEX IF NOT EXISTS host_metrics_at ON host_metrics (at);

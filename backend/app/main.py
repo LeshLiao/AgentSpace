@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-VERSION = "0.4.3"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
+VERSION = "0.5.6"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
 app = FastAPI(title="AgentSpace backend", version=VERSION, lifespan=lifespan)
 
 
@@ -139,6 +139,12 @@ def logout() -> Response:
     return response
 
 
+def require_session(request: Request) -> None:
+    """For the API calls that change something: nginx already checks the session, this checks it again."""
+    if not _session_valid(request.cookies.get(SESSION_COOKIE, "")):
+        raise HTTPException(status_code=401, detail="not signed in")
+
+
 @app.get("/auth/check")
 def auth_check(request: Request) -> Response:
     if not _session_valid(request.cookies.get(SESSION_COOKIE, "")):
@@ -169,6 +175,14 @@ class ReportIn(BaseModel):
     agents: list[AgentIn] = Field(max_length=2000)
 
 
+REPORT_INTERVALS = (5, 10, 15, 20, 60)   # seconds; the choices of the dashboard
+HISTORY = "1 hour"                       # how long host_metrics rows are kept
+
+
+class IntervalIn(BaseModel):
+    seconds: int
+
+
 @app.get("/health")
 def health() -> dict:
     with pool.connection() as conn:
@@ -190,16 +204,22 @@ def report(body: ReportIn) -> dict:
         conn.execute("""UPDATE hosts SET device_id = %s WHERE name = %s AND device_id IS NULL
                         AND NOT EXISTS (SELECT 1 FROM hosts WHERE device_id = %s)""",
                      (body.device_id, body.host, body.device_id))
-        host_id = conn.execute(
+        host = conn.execute(
             """INSERT INTO hosts (device_id, name, info, cpu_percent, mem_percent, load1, report_interval)
                VALUES (%s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (device_id) DO UPDATE SET name = EXCLUDED.name, info = EXCLUDED.info,
                    cpu_percent = EXCLUDED.cpu_percent, mem_percent = EXCLUDED.mem_percent, load1 = EXCLUDED.load1,
                    report_interval = EXCLUDED.report_interval, last_seen_at = now()
-               RETURNING id""",
+               RETURNING id, desired_interval""",
             (body.device_id, body.host, Jsonb(body.info), body.cpu_percent, body.mem_percent, body.load1,
              body.report_interval),
-        ).fetchone()["id"]
+        ).fetchone()
+        host_id = host["id"]
+
+        # History for the trend chart: one row in, the rows older than an hour out (found through the index on at).
+        conn.execute("""INSERT INTO host_metrics (host_id, cpu_percent, mem_percent, load1) VALUES (%s, %s, %s, %s)
+                        ON CONFLICT DO NOTHING""", (host_id, body.cpu_percent, body.mem_percent, body.load1))
+        conn.execute(f"DELETE FROM host_metrics WHERE at < now() - interval '{HISTORY}'")
 
         known = {(r["kind"], r["agent_key"]): r for r in conn.execute(
             "SELECT id, kind, agent_key, status FROM agents WHERE host_id = %s FOR UPDATE", (host_id,))}
@@ -233,11 +253,13 @@ def report(body: ReportIn) -> dict:
         for old in known.values():  # was reported before, not any more: it no longer exists, forget it
             changed += 1
             conn.execute("DELETE FROM agents WHERE id = %s", (old["id"],))   # its events go with it
-    return {"ok": True, "agents": len(body.agents), "changed": changed}
+    # report_interval: what the dashboard asks of this device (None = keep your own); MiniBot follows it.
+    return {"ok": True, "agents": len(body.agents), "changed": changed, "report_interval": host["desired_interval"]}
 
 
 # A host is online while its last report is younger than 3 report intervals.
-_HOSTS_SQL = """SELECT id, device_id, name, info, cpu_percent, mem_percent, load1, report_interval, first_seen_at, last_seen_at,
+_HOSTS_SQL = """SELECT id, device_id, name, info, cpu_percent, mem_percent, load1, report_interval, desired_interval,
+                       first_seen_at, last_seen_at,
                        last_seen_at > now() - report_interval * interval '3 seconds' AS online
                 FROM hosts ORDER BY name, id"""
 
@@ -246,6 +268,35 @@ _HOSTS_SQL = """SELECT id, device_id, name, info, cpu_percent, mem_percent, load
 def hosts() -> list[dict]:
     with pool.connection() as conn:
         return conn.execute(_HOSTS_SQL).fetchall()
+
+
+@app.put("/api/v1/hosts/{host_id}/interval", dependencies=[Depends(require_session)])
+def set_interval(host_id: int, body: IntervalIn) -> dict:
+    """Choose how often one device reports. Its MiniBot learns it from the answer to its next report."""
+    if body.seconds not in REPORT_INTERVALS:
+        raise HTTPException(status_code=422, detail=f"seconds must be one of {list(REPORT_INTERVALS)}")
+    with pool.connection() as conn:
+        updated = conn.execute("UPDATE hosts SET desired_interval = %s WHERE id = %s", (body.seconds, host_id)).rowcount
+    if not updated:
+        raise HTTPException(status_code=404, detail="no such device")
+    return {"ok": True, "seconds": body.seconds}
+
+
+@app.get("/api/v1/metrics")
+def metrics() -> dict:
+    """CPU and memory of the last hour, one point per minute (at most 60 per device), oldest first:
+    {host id: [[unix seconds of the start of the minute, cpu percent, memory percent], ...]}.
+    A point is the average of the reports of that minute, so it does not depend on the report interval."""
+    with pool.connection() as conn:
+        rows = conn.execute("""SELECT host_id, extract(epoch FROM date_trunc('minute', at))::bigint AS t,
+                                      avg(cpu_percent) AS cpu_percent, avg(mem_percent) AS mem_percent
+                               FROM host_metrics WHERE at >= date_trunc('minute', now()) - interval '59 minutes'
+                               GROUP BY host_id, date_trunc('minute', at) ORDER BY host_id, t""").fetchall()
+    result: dict[str, list] = {}
+    for row in rows:
+        result.setdefault(str(row["host_id"]), []).append([row["t"]] + [
+            None if value is None else round(value, 1) for value in (row["cpu_percent"], row["mem_percent"])])
+    return result
 
 
 @app.get("/api/v1/tree")

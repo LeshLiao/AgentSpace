@@ -6,7 +6,8 @@
 <title>AgentSpace dashboard</title>
 <style>
   :root { color-scheme:dark; --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#9aa5b6; --line:#2f3745;
-          --working:#4fd18b; --waiting:#58a6ff; --idle:#e3b341; --error:#ff7b72; }
+          --working:#4fd18b; --waiting:#58a6ff; --idle:#e3b341; --error:#ff7b72;
+          --cpu:#9887ef; --mem:#e76624; }   /* chart series: not status colors, checked for color-blind separation */
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); line-height:1.5;
          font-family:-apple-system,"Segoe UI","Noto Sans TC",sans-serif; }
@@ -25,10 +26,43 @@
   .label { font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--muted);
            border:1px solid var(--line); border-radius:4px; padding:1px 6px; }
   .pill { font-size:.78rem; font-weight:600; padding:1px 10px; border-radius:999px; border:1px solid currentColor; }
-  .counts { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0; }
-  .count { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 16px; min-width:110px; }
-  .count b { display:block; font-size:1.5rem; line-height:1.2; }
-  .count span { font-size:.8rem; color:var(--muted); }
+  select { font:inherit; font-size:.85rem; padding:1px 4px; border:1px solid var(--line); border-radius:6px;
+           background:var(--card); color:var(--text); }
+  /* The counts take the left half and the chart the right half; on a phone the counts are above the chart. */
+  .overview { display:grid; grid-template-columns:1fr 1fr; gap:10px 14px; margin:14px 0; }
+  .counts { display:flex; flex-wrap:wrap; gap:10px; }
+  @media (max-width:760px) { .overview { grid-template-columns:1fr; } }
+  /* CPU and memory of the last hour. Both are percentages, so they share the one 0-100 axis. */
+  .trend { min-width:0; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 14px 6px; }
+  .trend-head { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:center; font-size:.8rem; }
+  .key { display:inline-block; width:14px; height:2px; border-radius:1px; background:currentColor; vertical-align:middle; margin-right:6px; }
+  .cpu { color:var(--cpu); } .mem { color:var(--mem); }
+  .trend-head b { color:var(--text); }
+  /* The CPU a burstable cloud server can use all day (AWS Lightsail: the top of the sustainable zone). */
+  .key.dashed { height:0; background:none; border-top:2px dashed var(--muted); border-radius:0; }
+  .plot .limit { stroke:var(--muted); stroke-width:1.5; stroke-dasharray:6 4; vector-effect:non-scaling-stroke; }
+  .plot-box { position:relative; padding-left:34px; margin-top:4px; }
+  .plot-box > small { position:absolute; left:0; font-size:.65rem; color:var(--muted); line-height:1; }
+  .plot { position:relative; height:70px; cursor:crosshair; }
+  .plot svg { display:block; width:100%; height:100%; overflow:visible; }
+  .plot .grid-line { stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke; }
+  .plot path { fill:none; stroke:currentColor; stroke-width:2; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+  .cross { position:absolute; top:0; bottom:0; width:1px; background:var(--muted); pointer-events:none; }
+  .tip { position:absolute; top:2px; z-index:1; pointer-events:none; white-space:nowrap; font-size:.78rem; line-height:1.45;
+         background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  .tip b { color:var(--text); }
+  .trend-axis { display:flex; justify-content:space-between; padding-left:34px; font-size:.65rem; color:var(--muted); }
+  .count { flex:1 1 70px; display:flex; flex-direction:column; justify-content:center; gap:6px; background:var(--card);
+           border:1px solid var(--line); border-radius:10px; padding:14px 18px; }
+  .count b { display:block; font-size:2.1rem; font-weight:650; line-height:1; letter-spacing:-.01em;
+             font-variant-numeric:tabular-nums; }
+  .count span { font-size:.78rem; font-weight:500; color:var(--muted); letter-spacing:.02em; }
+  @media (max-width:760px) {
+    .counts { gap:8px; }
+    .count { padding:10px 12px; gap:4px; }
+    .count b { font-size:1.6rem; }
+    .count span { font-size:.72rem; }
+  }
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:14px; align-items:start; }
   .dept { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
   .dept h3 { margin:0; padding:8px 14px; font-size:.95rem; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
@@ -66,8 +100,9 @@ const REFRESH_SECONDS = 5;
 // look; a Claude session that waits for its user does not.
 const STATUSES = ["working", "waiting", "idle", "error"];
 const LABELS = { working: "Running", waiting: "Idle", idle: "Stopped", error: "Error", unknown: "Unknown" };
+const INTERVALS = [5, 10, 15, 20, 60];   // seconds; the same list as REPORT_INTERVALS in the backend
 const filters = { kind: "all", status: "all" };
-let tree = [];
+let tree = [], metrics = {}, hover = null;
 
 // el("div", {class: "x"}, child, "text") - text always goes through textContent, never innerHTML.
 function el(tag, attrs = {}, ...children) {
@@ -113,6 +148,109 @@ function renderControls() {
     ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])]));
 }
 
+const svg = (tag, attrs = {}, ...children) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+};
+
+// Line chart of the last hour for one device: at most 60 points, one per minute (the backend averages the
+// reports of each minute). points: [[unix seconds of the start of the minute, cpu %, memory %], ...], oldest first.
+// The x axis is real time, and the line is broken where minutes are missing (the device was offline).
+const HOUR = 3600, SERIES = [["cpu", "CPU", 1], ["mem", "Memory", 2]];
+function trend(host, points) {
+  const now = Date.now() / 1000, start = now - HOUR, W = 600, H = 100;
+  // A point is drawn at the end of its minute; the minute that is still running ends now.
+  points = (points || []).map(p => [Math.min(p[0] + 60, now), p[1], p[2], p[0]]).filter(p => p[0] >= start);
+  const gap = 150;                      // one missing minute is bridged, two break the line
+  const latest = points[points.length - 1];
+  const sustainable = Number(host.info.cpu_sustainable_percent) || null;   // from MiniBot: CPU_SUSTAINABLE_PERCENT
+  const x = t => (t - start) / HOUR * W;
+  const y = value => H - Math.min(100, Math.max(0, value));
+  const path = index => {
+    let d = "", last = null;
+    for (const p of points) {
+      if (p[index] == null) continue;
+      // "h0" makes a single point between two gaps visible as a dot.
+      d += `${last !== null && p[0] - last <= gap ? "L" : "M"}${x(p[0]).toFixed(1)} ${y(p[index]).toFixed(1)}${last !== null && p[0] - last <= gap ? "" : "h0"}`;
+      last = p[0];
+    }
+    return d;
+  };
+  const cross = el("div", { class: "cross", hidden: "" }), tip = el("div", { class: "tip", hidden: "" });
+  const plot = el("div", { class: "plot" },
+    svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
+                 "aria-label": `CPU and memory of ${host.name} over the last hour` },
+      ...[0, 50, 100].map(v => svg("line", { class: "grid-line", x1: 0, x2: W, y1: y(v), y2: y(v) })),
+      ...(sustainable ? [svg("line", { class: "limit", x1: 0, x2: W, y1: y(sustainable), y2: y(sustainable) })] : []),
+      ...SERIES.map(([name, , index]) => svg("path", { class: name, d: path(index) }))),
+    cross, tip);
+
+  // Hover: a hairline snaps to the nearest report and one tooltip lists both values.
+  const show = t => {
+    const nearest = points.reduce((best, p) => !best || Math.abs(p[0] - t) < Math.abs(best[0] - t) ? p : best, null);
+    if (!nearest || Math.abs(nearest[0] - t) > gap) { cross.hidden = tip.hidden = true; return; }
+    const left = x(nearest[0]) / W * 100;
+    cross.style.left = `${left}%`;
+    tip.style.left = left < 60 ? `calc(${left}% + 8px)` : "";
+    tip.style.right = left < 60 ? "" : `calc(${100 - left}% + 8px)`;
+    tip.replaceChildren(
+      el("div", { class: "muted" }, new Date(nearest[3] * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })),
+      ...SERIES.map(([name, label, index]) => el("div", {},
+        el("span", { class: `key ${name}` }), el("b", {}, percent(nearest[index])), ` ${label}`)));
+    cross.hidden = tip.hidden = false;
+  };
+  plot.onpointermove = event => {
+    const box = plot.getBoundingClientRect();
+    hover = { host: host.id, t: start + (event.clientX - box.left) / box.width * HOUR };
+    show(hover.t);
+  };
+  plot.onpointerleave = () => { hover = null; cross.hidden = tip.hidden = true; };
+  if (hover && hover.host === host.id) show(hover.t);   // the page is drawn again every few seconds: keep the readout
+
+  return el("div", { class: "trend" },
+    el("div", { class: "trend-head" },
+      // The newest value of each line, so the numbers can be read without hovering.
+      ...SERIES.map(([name, label, index]) => el("span", {}, el("span", { class: `key ${name}` }), `${label} `,
+        ...(latest ? [el("b", {}, percent(latest[index]))] : []))),
+      ...(sustainable ? [el("span", { class: "muted" }, el("span", { class: "key dashed" }),
+                            `CPU sustainable zone ${sustainable}%`)] : []),
+      ...(points.length ? [] : [el("span", { class: "muted" }, "no reports in the last hour")])),
+    el("div", { class: "plot-box" },
+      el("small", { style: "top:0" }, "100%"), el("small", { style: "top:calc(50% - 4px)" }, "50%"),
+      el("small", { style: "bottom:0" }, "0%"), plot),
+    el("div", { class: "trend-axis" }, el("span", {}, "60 min ago"), el("span", {}, "30 min ago"), el("span", {}, "now")));
+}
+
+// The report interval of one device. MiniBot learns the choice from the answer to its next report.
+function intervalPicker(host) {
+  const version = String(host.info.bot_version || "0").split(".").map(Number);
+  const supported = version[0] > 0 || version[1] >= 4;          // MiniBot 0.4.0 follows the dashboard
+  const chosen = host.desired_interval ?? host.report_interval;
+  const select = el("select", { "aria-label": `Report interval of ${host.name}`, ...(supported ? {} : { disabled: "" }) },
+    ...[...new Set([...INTERVALS, chosen])].sort((a, b) => a - b).map(s => el("option", { value: String(s) }, `${s} s`)));
+  select.value = String(chosen);
+  select.onchange = async () => {
+    const seconds = Number(select.value);
+    select.blur();
+    try {
+      const response = await fetch(`/api/v1/hosts/${host.id}/interval`, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seconds }) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      host.desired_interval = seconds;
+    } catch (error) {
+      const banner = document.getElementById("banner");
+      banner.textContent = `Could not change the report interval of ${host.name} (${error.message}).`;
+      banner.hidden = false;
+    }
+    render();
+  };
+  const waiting = supported && host.desired_interval && host.desired_interval !== host.report_interval;
+  return el("label", { class: "muted", title: supported ? "" : "Needs MiniBot 0.4.0 or newer on this device" },
+    "report every ", select, waiting ? `  (still ${host.report_interval} s, changes at its next report)` : "");
+}
+
 function render() {
   const hosts = document.getElementById("hosts");
   if (!tree.length) {
@@ -125,13 +263,15 @@ function render() {
       : agent.kind === "claude" && agent.status === "idle" ? "waiting" : agent.status;
     const ofKind = host.departments.flatMap(d => d.agents)
       .filter(inKind);
-    const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status => {
+    // Always the same four counts. For an offline device each shows a dash, not 0: 0 would say
+    // "nothing is running", and what an offline device runs is not known.
+    const counts = el("div", { class: "counts" }, ...STATUSES.map(status => {
       const count = ofKind.filter(a => statusOf(a) === status).length;
       // Running green, Idle blue, Stopped yellow, Error red: the same colors as the rows below.
       // A count of 0 is gray, so a color at the top always means there is something of that kind.
       const color = count ? status : "unknown";
       return el("div", { class: "count" },
-        el("b", { class: color }, String(count)),
+        el("b", { class: color, ...(host.online ? {} : { "aria-label": "unknown" }) }, host.online ? String(count) : "–"),
         el("span", {}, LABELS[status]));
     }));
 
@@ -163,9 +303,10 @@ function render() {
             ? [el("span", { class: "muted" }, `hostname ${host.info.hostname}`)] : []),
         el("span", { class: `pill ${host.online ? "working" : "error"}` }, host.online ? "online" : "offline"),
         el("span", { class: "muted" },
-          `MiniBot ${host.info.bot_version || "?"}  ·  CPU ${percent(host.cpu_percent)}  ·  memory ${percent(host.mem_percent)}  ·  last report ${ago(host.last_seen_at)}` +
-          (host.online ? "" : "  ·  program statuses are unknown since then"))),
-      counts,
+          `MiniBot ${host.info.bot_version || "?"}  ·  last report ${ago(host.last_seen_at)}` +   // CPU and memory are on the chart
+          (host.online ? "" : "  ·  program statuses are unknown since then")),
+        intervalPicker(host)),
+      el("div", { class: "overview" }, counts, trend(host, metrics[host.id])),
       departments.length ? el("div", { class: "grid" }, ...departments)
                          : el("p", { class: "empty" }, "Nothing matches the current filter."));
   }));
@@ -174,10 +315,15 @@ function render() {
 async function refresh() {
   const banner = document.getElementById("banner");
   try {
-    const response = await fetch("/api/v1/tree", { cache: "no-store" });
+    const [response, history] = await Promise.all([
+      fetch("/api/v1/tree", { cache: "no-store" }), fetch("/api/v1/metrics", { cache: "no-store" })]);
     if (response.status === 401) { location.href = "/login"; return; }   // session ended
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    tree = await response.json();
+    const fresh = await response.json();
+    if (history.ok) metrics = await history.json();
+    // While a report interval is being picked, the page is not drawn again: that would close the list.
+    if (document.activeElement && document.activeElement.tagName === "SELECT") return;
+    tree = fresh;
     banner.hidden = true;
     renderControls();
     document.getElementById("updated").textContent =
