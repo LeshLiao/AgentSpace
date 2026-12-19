@@ -22,7 +22,7 @@ ALTER TABLE hosts DROP CONSTRAINT IF EXISTS hosts_name_key;
 CREATE TABLE IF NOT EXISTS agents (
     id                SERIAL PRIMARY KEY,
     host_id           INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL,                 -- 'docker' | 'process' | 'claude'
+    kind              TEXT NOT NULL,                 -- docker | process | claude | ...
     agent_key         TEXT,                          -- identity inside one host and kind; the name when MiniBot sends no key
     name              TEXT NOT NULL,                 -- display name: container name / service or script name / session name
     department        TEXT NOT NULL DEFAULT '',      -- docker compose project / project folder

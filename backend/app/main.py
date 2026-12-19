@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-VERSION = "0.3.1"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
+VERSION = "0.4.3"   # version of AgentSpace as a whole (backend and dashboard); the dashboard shows it
 app = FastAPI(title="AgentSpace backend", version=VERSION, lifespan=lifespan)
 
 
@@ -147,7 +147,9 @@ def auth_check(request: Request) -> Response:
 
 
 class AgentIn(BaseModel):
-    kind: str = Field(pattern="^(docker|process|claude)$")
+    # docker | process | claude today. A kind this version does not know is stored as well (the dashboard
+    # lists it under "Programs"), so a newer MiniBot never loses its whole report here.
+    kind: str = Field(pattern="^[a-z][a-z0-9_-]{0,30}$")
     key: str = Field(default="", max_length=200)   # identity; empty = the name is the identity
     name: str = Field(min_length=1, max_length=200)  # display name; with a key it may change
     department: str = Field(default="", max_length=200)

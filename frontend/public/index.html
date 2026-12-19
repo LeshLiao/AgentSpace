@@ -6,7 +6,7 @@
 <title>AgentSpace dashboard</title>
 <style>
   :root { color-scheme:dark; --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#9aa5b6; --line:#2f3745;
-          --working:#4fd18b; --idle:#9aa5b6; --error:#ff7b72; --stopped:#f0a04b; --waiting:#d97757; }
+          --working:#4fd18b; --waiting:#58a6ff; --idle:#e3b341; --error:#ff7b72; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); line-height:1.5;
          font-family:-apple-system,"Segoe UI","Noto Sans TC",sans-serif; }
@@ -32,14 +32,17 @@
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:14px; align-items:start; }
   .dept { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
   .dept h3 { margin:0; padding:8px 14px; font-size:.95rem; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
-  .agent { display:grid; grid-template-columns:14px 1fr auto; gap:2px 10px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line); }
+  .agent { display:grid; grid-template-columns:16px 1fr auto; gap:2px 10px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line); }
   .agent:last-child { border-bottom:none; }
-  .dot { width:10px; height:10px; border-radius:50%; background:currentColor; }
   .name { font-weight:600; overflow-wrap:anywhere; }
+  /* Category icon, the first thing in a row. Drawn as a mask, so it takes the text color: gray when the device is offline. */
+  .icon { width:16px; height:16px; background:currentColor;
+          -webkit-mask:var(--icon) center / contain no-repeat; mask:var(--icon) center / contain no-repeat; }
+  .icon.claude { color:#d97757; } .icon.docker { color:#2496ed; } .icon.python { color:#ffd43b; }
   .model { font-weight:400; font-size:.75rem; color:var(--muted); }
   .state { grid-column:2 / 4; font-size:.82rem; color:var(--muted); overflow-wrap:anywhere; }
   .status { font-size:.8rem; font-weight:600; }
-  .working { color:var(--working); } .idle { color:var(--idle); } .waiting { color:var(--waiting); } .error { color:var(--error); } .unknown { color:var(--muted); } .stopped { color:var(--stopped); }
+  .working { color:var(--working); } .waiting { color:var(--waiting); } .idle { color:var(--idle); } .error { color:var(--error); } .unknown { color:var(--muted); }
   .empty { color:var(--muted); padding:30px 0; }
   footer { margin-top:40px; text-align:right; font-size:.65rem; color:var(--muted); opacity:.7; }
   /* An offline device shows stale data: every number and text in it turns gray. */
@@ -64,6 +67,7 @@ const REFRESH_SECONDS = 5;
 const STATUSES = ["working", "waiting", "idle", "error"];
 const LABELS = { working: "Running", waiting: "Idle", idle: "Stopped", error: "Error", unknown: "Unknown" };
 const filters = { kind: "all", status: "all" };
+let tree = [];
 
 // el("div", {class: "x"}, child, "text") - text always goes through textContent, never innerHTML.
 function el(tag, attrs = {}, ...children) {
@@ -83,7 +87,19 @@ function ago(iso) {
 
 function percent(value) { return value == null ? "–" : `${Math.round(value)}%`; }
 
+// The category a program is filtered by. Anything that is not known falls under "Programs":
+// a program MiniBot reports that is not Python (AGENT_PROCESS_MATCH), or a kind this page does not know yet.
+function category(agent) {
+  if (agent.kind === "docker" || agent.kind === "claude") return agent.kind;
+  const program = String(agent.detail.command || "").split(" ")[0].split("/").pop();
+  return agent.kind === "process" && program.startsWith("python") ? "python" : "programs";
+}
+const inKind = agent => filters.kind === "all" || category(agent) === filters.kind;
+
 function renderControls() {
+  // "Programs" is only offered while there is something in it.
+  const others = tree.some(host => host.departments.some(d => d.agents.some(a => category(a) === "programs")));
+  if (filters.kind === "programs" && !others) filters.kind = "all";
   const box = document.getElementById("controls");
   const group = (key, options) => options.map(([value, label]) => {
     const button = el("button", { "aria-pressed": String(filters[key] === value) }, label);
@@ -91,12 +107,11 @@ function renderControls() {
     return button;
   });
   box.replaceChildren(
-    ...group("kind", [["all", "All"], ["docker", "Docker"], ["process", "Programs"], ["claude", "Claude"]]),
+    ...group("kind", [["all", "All"], ["docker", "Docker"], ["python", "Python"], ["claude", "Claude"],
+                       ...(others ? [["programs", "Programs"]] : [])]),
     el("span", { class: "muted" }, "|"),
     ...group("status", [["all", "All"], ...STATUSES.map(s => [s, LABELS[s]])]));
 }
-
-let tree = [];
 
 function render() {
   const hosts = document.getElementById("hosts");
@@ -109,13 +124,12 @@ function render() {
     const statusOf = agent => !host.online ? "unknown"
       : agent.kind === "claude" && agent.status === "idle" ? "waiting" : agent.status;
     const ofKind = host.departments.flatMap(d => d.agents)
-      .filter(a => filters.kind === "all" || a.kind === filters.kind);
+      .filter(inKind);
     const counts = el("div", { class: "counts" }, ...[...STATUSES, ...(host.online ? [] : ["unknown"])].map(status => {
       const count = ofKind.filter(a => statusOf(a) === status).length;
-      // The Error, Stopped and Idle counts are colored (red, orange, Claude orange) only above 0; at 0 they are gray.
-      const color = status === "idle" ? (count ? "stopped" : "idle")
-                  : status === "waiting" ? (count ? "waiting" : "unknown")
-                  : status === "error" && !count ? "unknown" : status;
+      // Running green, Idle blue, Stopped yellow, Error red: the same colors as the rows below.
+      // A count of 0 is gray, so a color at the top always means there is something of that kind.
+      const color = count ? status : "unknown";
       return el("div", { class: "count" },
         el("b", { class: color }, String(count)),
         el("span", {}, LABELS[status]));
@@ -123,13 +137,17 @@ function render() {
 
     const departments = host.departments.map(dept => {
       const agents = dept.agents.filter(a =>
-        (filters.kind === "all" || a.kind === filters.kind) &&
+        inKind(a) &&
         (filters.status === "all" || statusOf(a) === filters.status));
       if (!agents.length) return null;
       return el("section", { class: "dept" },
         el("h3", {}, dept.name || "(none)", el("span", { class: "muted" }, String(agents.length))),
         ...agents.map(agent => el("div", { class: "agent", title: agent.detail.image || agent.detail.command || agent.detail.cwd || "" },
-          el("span", { class: `dot ${statusOf(agent)}` }),
+          // Docker, Python and Claude have an icon; "Programs" (anything unknown) keeps the place empty,
+          // so that every name starts at the same position. The status is the colored word on the right.
+          category(agent) === "programs" ? el("span", {})
+            : el("span", { class: `icon ${category(agent)}`, style: `--icon:url(icons/${category(agent)}.svg)`,
+                           role: "img", "aria-label": category(agent) }),
           el("span", { class: "name" }, agent.name,
             ...(agent.detail.model ? [el("span", { class: "model" }, ` (${agent.detail.model})`)] : [])),
           el("span", { class: `status ${statusOf(agent)}` }, LABELS[statusOf(agent)] || statusOf(agent)),
@@ -161,6 +179,7 @@ async function refresh() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     tree = await response.json();
     banner.hidden = true;
+    renderControls();
     document.getElementById("updated").textContent =
       `${tree.length} device${tree.length === 1 ? "" : "s"} · updated ${new Date().toLocaleTimeString()} · refreshes every ${REFRESH_SECONDS}s`;
     render();
